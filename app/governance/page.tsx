@@ -24,6 +24,7 @@ import {
 } from "@/hooks/useDynexus";
 import { useTx } from "@/hooks/useTx";
 import { sameAddress } from "@/lib/address";
+import { api, indexerEnabled } from "@/lib/api";
 import { view } from "@/lib/aptos";
 import { MAX_LOCK, WEEK } from "@/lib/config";
 import { fromUnits, timeLeft, toUnits } from "@/lib/format";
@@ -278,31 +279,35 @@ function BribePanel({ epoch }: { epoch: number }) {
     queryKey: ["gauge-list"],
     queryFn: async () => (await view<[string[]]>("voter", "get_gauges"))[0],
   });
-  /** Claimable bribes from last epoch's votes. */
+  /**
+   * Claimable bribes from last epoch's votes. The chain keeps no token list, so the bribe
+   * tokens per pool come from the indexer (`BribeAdded` events); amounts come from the chain.
+   */
   const { data: claimable } = useQuery({
     queryKey: ["claimable-bribes", user, epoch],
-    enabled: !!user && epoch > 0,
+    enabled: !!user && epoch > 0 && indexerEnabled,
     queryFn: async () => {
       const prev = epoch - 1;
       const [votedPools] = await view<[string[], string[]]>("voter", "get_user_votes", [
         user,
         prev,
       ]);
+      const { bribes } = await api.epoch(prev);
       const rows = await Promise.all(
         votedPools.map(async (p) => {
-          const [toks, amts] = await view<[string[], string[]]>("bribe", "claimable", [
-            user,
-            p,
-            prev,
-          ]);
-          return {
-            pool: p,
-            epoch: prev,
-            items: toks.map((t, i) => ({ token: t, amount: BigInt(amts[i]) })),
-          };
+          const poolTokens = [
+            ...new Set(bribes.filter((b) => sameAddress(b.pool, p)).map((b) => b.token)),
+          ];
+          const items = await Promise.all(
+            poolTokens.map(async (t) => {
+              const [amt] = await view<[string]>("bribe", "claimable", [user, p, prev, t]);
+              return { token: t, amount: BigInt(amt) };
+            }),
+          );
+          return { pool: p, epoch: prev, items: items.filter((i) => i.amount > 0n) };
         }),
       );
-      return rows.filter((r) => r.items.some((i) => i.amount > 0n));
+      return rows.filter((r) => r.items.length > 0);
     },
   });
 
@@ -366,7 +371,12 @@ function BribePanel({ epoch }: { epoch: number }) {
       <h3 className="mb-2 mt-6 text-sm font-semibold text-fg">
         Your claimable (epoch {epoch - 1})
       </h3>
-      {!claimable?.length && <p className="text-sm text-subtle">Nothing to claim.</p>}
+      {!indexerEnabled && (
+        <p className="text-sm text-subtle">Bribe claims need the indexer to list bribe tokens.</p>
+      )}
+      {indexerEnabled && !claimable?.length && (
+        <p className="text-sm text-subtle">Nothing to claim.</p>
+      )}
       {claimable?.map((c) => (
         <div key={c.pool} className="mb-2 flex items-center justify-between gap-2 text-sm">
           <span className="text-fg">
@@ -379,7 +389,9 @@ function BribePanel({ epoch }: { epoch: number }) {
           <button
             type="button"
             className="rounded-lg border border-line px-3 py-1 text-fg hover:bg-surface-2"
-            onClick={() => claim.submit("bribe", "claim_bribes", [c.pool, c.epoch])}
+            onClick={() =>
+              claim.submit("bribe", "claim_bribes", [c.pool, c.epoch, c.items.map((i) => i.token)])
+            }
           >
             Claim
           </button>

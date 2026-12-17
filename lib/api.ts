@@ -85,6 +85,11 @@ export interface ApiGauge {
   bribes: ApiBribe[];
 }
 
+export interface ApiEpoch {
+  epoch: number;
+  bribes: ApiBribe[];
+}
+
 export interface ApiHealth {
   ok: boolean;
   latest_version: number | null;
@@ -126,6 +131,7 @@ export const api = {
   candles: (address: string, interval = 3600, limit = 48) =>
     get<ApiCandle[]>(`/pools/${address}/candles${qs({ interval, limit })}`),
   gauges: () => get<ApiGauge[]>("/gauges"),
+  epoch: (epoch: number) => get<ApiEpoch>(`/epochs/${epoch}`),
   activity: (address: string, limit = 25) =>
     get<ApiEvent[]>(`/users/${address}/activity${qs({ limit })}`),
 };
