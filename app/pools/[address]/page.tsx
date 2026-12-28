@@ -22,6 +22,15 @@ import { applySlippage, fromUnits, shortAddr, toUnits } from "@/lib/format";
 const SLIPPAGE_BPS = 100;
 const deadline = () => Math.floor(Date.now() / 1000) + 300;
 
+/** No history yet: still loading, or the indexer cannot be reached. Never claim "no data". */
+function HistoryPending({ failed, what }: { failed: boolean; what: string }) {
+  return (
+    <p className="text-sm text-subtle">
+      {failed ? `${what} unavailable while the history server is down.` : "Loading…"}
+    </p>
+  );
+}
+
 function AddLiquidity({ x, y, rx, ry }: { x: string; y: string; rx: bigint; ry: bigint }) {
   const user = useAccountAddress();
   const { data: mx } = useMetadata(x);
@@ -229,11 +238,13 @@ export default function PoolPage({ params }: { params: Promise<{ address: string
     queryKey: ["candles", address],
     enabled: indexerEnabled,
     queryFn: () => api.candles(address),
+    refetchInterval: 60_000, // recovers on its own after an outage
   });
   const swaps = useQuery({
     queryKey: ["swaps", address],
     enabled: indexerEnabled,
     queryFn: () => api.swaps(address),
+    refetchInterval: 60_000, // recovers on its own after an outage
   });
   const { data: hasGauge } = useQuery({
     queryKey: ["has-gauge", address],
@@ -272,7 +283,11 @@ export default function PoolPage({ params }: { params: Promise<{ address: string
 
       {indexerEnabled && (
         <Panel title="Price (B per A)" className="mb-6">
-          <Sparkline values={(candles.data ?? []).map((c) => c.close * decimalScale)} />
+          {candles.data ? (
+            <Sparkline values={candles.data.map((c) => c.close * decimalScale)} />
+          ) : (
+            <HistoryPending failed={candles.errorUpdateCount > 0} what="Price chart" />
+          )}
           <p className="text-xs text-subtle">Spot ≈ {price.toPrecision(6)}</p>
         </Panel>
       )}
@@ -289,6 +304,9 @@ export default function PoolPage({ params }: { params: Promise<{ address: string
 
       {indexerEnabled && (
         <Panel title="Recent swaps (indexed, may trail the chain by a few minutes)">
+          {!swaps.data && (
+            <HistoryPending failed={swaps.errorUpdateCount > 0} what="Recent swaps" />
+          )}
           {swaps.data?.length === 0 && <p className="text-sm text-subtle">No swaps yet.</p>}
           <div className="divide-y divide-line text-sm">
             {swaps.data?.map((s) => (

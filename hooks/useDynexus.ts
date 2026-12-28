@@ -13,7 +13,7 @@ import {
   view,
 } from "@/lib/aptos";
 import { DYNEXUS_ADDRESS } from "@/lib/config";
-import { indexerLagMinutes } from "@/lib/lag";
+import { indexerState } from "@/lib/lag";
 import { mapLimited, mergeByAddress, missingAddresses } from "@/lib/merge";
 
 export const configured = DYNEXUS_ADDRESS !== "";
@@ -233,16 +233,35 @@ export function useSymbols(addresses: string[]): Record<string, string> {
   return map;
 }
 
-/** Estimated minutes the indexer trails the chain head; null when off or unknown. */
-export function useIndexerLag() {
-  return useQuery({
-    queryKey: ["indexer-lag"],
-    enabled: configured && indexerEnabled,
+/**
+ * Whether history can be trusted: live, behind the chain, or unreachable. The health and
+ * ledger requests are separate so an RPC hiccup never reads as the indexer being down.
+ */
+export function useIndexerStatus() {
+  const enabled = configured && indexerEnabled;
+  const health = useQuery({
+    queryKey: ["indexer-health"],
+    enabled,
     refetchInterval: 60_000,
-    retry: false,
+    // One retry so a single slow cold start does not raise the alarm.
+    retry: 1,
     queryFn: async () => {
-      const [health, ledger] = await Promise.all([api.health(), aptos.getLedgerInfo()]);
-      return indexerLagMinutes(Number(ledger.ledger_version), health.processed_version);
+      const res = await api.health();
+      if (!res.ok) throw new Error("Indexer reports unhealthy");
+      return res;
     },
   });
+  const ledger = useQuery({
+    queryKey: ["ledger-version"],
+    enabled,
+    refetchInterval: 60_000,
+    queryFn: async () => Number((await aptos.getLedgerInfo()).ledger_version),
+  });
+  // A refetch with no data resets `isError`, so also remember that it has failed before.
+  const failed = health.isError || (health.data === undefined && health.errorUpdateCount > 0);
+  return {
+    ...indexerState(failed, health.data?.processed_version, ledger.data),
+    retry: () => health.refetch(),
+    retrying: health.isFetching,
+  };
 }
